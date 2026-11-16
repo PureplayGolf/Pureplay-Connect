@@ -1,6 +1,6 @@
 # Pureplay Connect Terms
 
-**Version 1, November 2026**
+**Version 1.1, November 2026**
 
 These terms apply to anyone who uses the Pureplay Connect protocol. Please read them before you build. By using the protocol you agree to these terms. If you do not agree, do not use the protocol. If you use the protocol for a company, you agree to them for that company too.
 
@@ -24,7 +24,7 @@ These terms apply to anyone who uses the Pureplay Connect protocol. Please read 
 
 2.2 You must not use data you receive from Pureplay through the protocol to build, train, tune or compare any golf simulator, ball flight or physics model, or AI model, except to the extent the law allows despite this term. This does not limit how you use your own device's data, or your right to build your own products, including your own simulator.
 
-2.3 You must not use the protocol in a way that is unlawful, breaks the Pureplay Terms of Service, or is meant to damage Pureplay, its systems or its players.
+2.3 You must not use the protocol in a way that is unlawful, breaks the Pureplay Terms of Service, lets you or anyone else cheat or gain an unfair advantage in Pureplay, or is meant to damage Pureplay, its systems or its players.
 
 ## 3. Your device and players' data
 
