@@ -5,6 +5,8 @@ Version 1
 Pureplay Connect is an open, compact binary protocol a launch monitor can use to send shot
 data to Pureplay over TCP on port 9760.
 
+By using the Pureplay Connect protocol you agree to the Pureplay Connect Terms in TERMS.md.
+
 ---
 
 ## Overview
