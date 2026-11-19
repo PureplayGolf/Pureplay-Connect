@@ -83,15 +83,24 @@ function pstr(s) {
 }
 
 // ---- Message builders ----
+// Your brand id (spec section 5.8), or '' to connect only through the generic entry.
+// Pass one as the first argument to try it: node pureplay_connect_device.js acme
+const BRAND_ID = process.argv[2] || '';
+const CAP_HAS_BRAND_ID = 1 << 5;
+
 function buildHello() {
-  const caps = Buffer.alloc(2); caps.writeUInt16LE(0, 0);   // DeviceCaps = 0
-  const payload = Buffer.concat([
+  const caps = Buffer.alloc(2);
+  caps.writeUInt16LE(BRAND_ID ? CAP_HAS_BRAND_ID : 0, 0);
+  const parts = [
     Buffer.from([WIRE_VERSION]),   // ProtocolVersion
-    caps,                          // DeviceCaps (no optional capabilities advertised)
+    caps,                          // DeviceCaps
     pstr('LMEmulator'),            // DeviceName
     pstr('1.0.0'),                 // Firmware
-  ]);
-  return frame(MSG.HELLO, payload);
+  ];
+  if (BRAND_ID) {
+    parts.push(pstr(BRAND_ID));    // BrandId, only with HasBrandId
+  }
+  return frame(MSG.HELLO, Buffer.concat(parts));
 }
 function buildHeartbeat() {
   // ConnectionState=Connected(2), ReadyState=Ready(1), Battery=unknown(0xFF)
@@ -135,11 +144,13 @@ sock.on('data', (chunk) => {
 
     const want = crc32c(buf.slice(0, 7 + len));
     const got = buf.readUInt32LE(7 + len);
+    // Corrupt, or a false magic match inside other data: drop ONE byte and
+    // rescan (not the whole "frame" - its length field may be garbage).
+    if (want !== got) { console.log('bad crc, resyncing'); buf = buf.slice(1); continue; }
+
     const type = buf[4];
     const payload = buf.slice(7, 7 + len);
     buf = buf.slice(total);                                      // consume the frame
-
-    if (want !== got) { console.log('bad crc, dropped'); continue; }
 
     // (3) Handle by type.
     if (type === MSG.HELLOACK) {

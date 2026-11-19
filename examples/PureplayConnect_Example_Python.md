@@ -127,13 +127,16 @@ def main() -> None:
 
             want = crc32c(bytes(buf[:7 + length]))
             got = struct.unpack("<I", bytes(buf[7 + length:7 + length + 4]))[0]
+            if want != got:
+                # Corrupt, or a false magic match inside other data: drop ONE byte
+                # and rescan (not the whole "frame" - its length may be garbage).
+                print("bad crc, resyncing")
+                del buf[0]
+                continue
+
             msg_type = buf[4]
             payload = bytes(buf[7:7 + length])
             del buf[:total]                                  # consume the frame
-
-            if want != got:
-                print("bad crc, dropped")
-                continue
 
             # (3) Handle by type.
             if msg_type == HELLOACK:

@@ -181,11 +181,13 @@ int main() {
                           | ((uint32_t)buf[7 + len + 1] << 8)
                           | ((uint32_t)buf[7 + len + 2] << 16)
                           | ((uint32_t)buf[7 + len + 3] << 24);
+            // Corrupt, or a false magic match inside other data: drop ONE byte and
+            // rescan (not the whole "frame" - its length field may be garbage).
+            if (want != got) { printf("bad crc, resyncing\n"); buf.erase(buf.begin()); continue; }
+
             uint8_t type = buf[4];
             std::vector<uint8_t> payload(buf.begin() + 7, buf.begin() + 7 + len);
             buf.erase(buf.begin(), buf.begin() + total); // consume the frame
-
-            if (want != got) { printf("bad crc, dropped\n"); continue; }
 
             // (3) Handle by type.
             if (type == MSG_HELLOACK) {

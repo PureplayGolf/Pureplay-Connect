@@ -77,8 +77,10 @@ delimiting (length prefixed), so a reader can split frames out of the TCP byte
 stream.
 
 The CRC32C detects truncation and corruption. When a receiver sees a bad magic or
-a CRC mismatch it should drop one byte and resynchronise (scan forward until the
-magic and CRC line up on a real frame boundary).
+a CRC mismatch it must drop one byte and resynchronise (scan forward until the
+magic and CRC line up on a real frame boundary), not skip the whole frame. The
+length field may be the corrupt part, or the magic a false match inside other
+data, so skipping Length bytes can swallow the start of the next good frame.
 
 ---
 
@@ -118,13 +120,15 @@ compatibility).
 Both telemetry messages use a fixed size payload: every field is always present
 on the wire, and the ValidMask states which fields the device actually measured.
 This keeps parsing branch free and makes forward compatible field appends trivial
-(section 6). Every field after ValidMask is a float (4 bytes).
+(section 6). Every field after ValidMask is a float (4 bytes), except the one
+optional field, EstimatedMask (section 4.4), which sits at the end of each
+payload and may be left off.
 
-### 4.1 BallData (0x10) - payload 34 bytes
+### 4.1 BallData (0x10) - payload 34 bytes (36 with EstimatedMask)
 
 | Offset | Size | Field | |
 |---|---|---|---|
-| 0 | 4 | ShotId | integer, per session, increasing from 1 |
+| 0 | 4 | ShotId | integer, per session, increasing from 1 (see below) |
 | 4 | 2 | ValidMask | bitfield, bits below |
 | 6 | 4 | BallSpeedMS | |
 | 10 | 4 | VLA | vertical launch angle |
@@ -133,6 +137,7 @@ This keeps parsing branch free and makes forward compatible field appends trivia
 | 22 | 4 | BackSpinRPM | |
 | 26 | 4 | SideSpinRPM | |
 | 30 | 4 | SpinAxisDeg | |
+| 34 | 2 | EstimatedMask | bitfield, optional (section 4.4) |
 
 ValidMask bits: 0 = BallSpeed, 1 = VLA, 2 = HLA, 3 = TotalSpin, 4 = BackSpin,
 5 = SideSpin, 6 = SpinAxis.
@@ -146,7 +151,11 @@ clears the rest. The host derives the missing ones:
 This is why there is no "supports spin axis" capability - the mask plus this math
 covers every reporting style.
 
-### 4.2 ClubData (0x11) - payload 38 bytes
+ShotId. It only pairs a ClubData with its BallData; the host compares ids for
+equality and nothing else, so order and gaps do not matter. After 0xFFFFFFFF
+wrap to 1. Never send 0.
+
+### 4.2 ClubData (0x11) - payload 38 bytes (40 with EstimatedMask)
 
 Send only if the monitor measured club delivery. Omitting it entirely is valid.
 
@@ -162,6 +171,7 @@ Send only if the monitor measured club delivery. Omitting it entirely is valid.
 | 26 | 4 | AttackAngleDeg | |
 | 30 | 4 | ImpactPointXMM | mm from sweet spot, +toe / -heel |
 | 34 | 4 | ImpactPointYMM | mm from sweet spot, +high / -low |
+| 38 | 2 | EstimatedMask | bitfield, optional (section 4.4) |
 
 ValidMask bits: 0 = ClubHeadSpeed, 1 = SmashFactor, 2 = DynamicLoft,
 3 = FaceAngle, 4 = ClubPath, 5 = AttackAngle, 6 = ImpactPointX, 7 = ImpactPointY.
@@ -171,7 +181,24 @@ ValidMask bits: 0 = ClubHeadSpeed, 1 = SmashFactor, 2 = DynamicLoft,
 Ball and club for one swing carry the same ShotId. The device emits BallData
 first, then ClubData if it has it. The host pairs by ShotId, and if SmashFactor
 was not sent it derives SmashFactor = BallSpeedMS / ClubHeadSpeedMS. A ClubData
-with no matching BallData is held briefly, then dropped.
+that arrives before its BallData is held for up to 5 seconds, then dropped.
+ClubData may follow its BallData at any time before the next shot's BallData,
+with other frames between.
+
+### 4.4 Measured vs estimated (EstimatedMask)
+
+ValidMask says a field carries a value. EstimatedMask says which of those values
+the device estimated rather than measured, for example spin derived from a model
+when a markerless ball gave no spin reading. Its bits are the same as the
+message's ValidMask bits, and a bit means nothing unless the matching ValidMask
+bit is also set.
+
+- Optional. Leave it off (send the 34 or 38 byte payload) when every value was
+  measured. A missing mask and a mask of 0 mean the same thing.
+- Outside strict mode the host uses estimated values like measured ones.
+- In strict mode (section 5.7) the host discards every estimated field, exactly
+  as if its ValidMask bit were clear. So a device does not need a separate
+  strict mode path for estimates: mark them honestly and the host drops them.
 
 ---
 
@@ -185,9 +212,15 @@ with no matching BallData is held briefly, then dropped.
 | 2 | DeviceCaps | bitfield (below) |
 | 1+n | DeviceName | string (see section 1) |
 | 1+n | Firmware | string |
+| 1+n | BrandId | string, present only if HasBrandId (section 5.8) |
+| 1+n | SerialNumber | string, present only if HasSerialNumber |
 
-DeviceCaps bits: bit 4 = BatteryPowered. All other bits are reserved and must be
-0. A device that is not battery powered sends DeviceCaps = 0.
+DeviceCaps bits: bit 4 = BatteryPowered, bit 5 = HasBrandId, bit 6 =
+HasSerialNumber. All other bits are reserved and must be 0. A device that is not
+battery powered and sends neither string sends DeviceCaps = 0.
+
+SerialNumber is the unit's serial as printed on it, for diagnostics and customer
+support; the host writes it to its log. It is a label, not a credential.
 
 ### 5.2 HelloAck (0x81)
 
@@ -250,8 +283,8 @@ from the club. Future fields append after the distance (section 6).
 | 2 | Code (integer) |
 | 1+n | Message (string) |
 
-Code 0 is a generic error. Code 2 is StrictModeRequired (section 5.7). Other
-values are reserved.
+Code 0 is a generic error. Code 2 is StrictModeRequired (section 5.7). Code 3
+is BrandRejected (section 5.8). Other values are reserved.
 
 ### 5.7 Strict mode (SetStrictMode 0x94 / StrictModeAck 0x04)
 
@@ -260,7 +293,8 @@ event or tournament: a round whose score is recorded on the Pureplay platform
 against other players. While it is on, the device must deliver measured data
 only: no clamping, smoothing, interpolation or substitution of any field it
 reports, and nothing synthesised for a field it did not measure (leave the
-ValidMask bit clear instead). A device that cannot meet that, or does not
+ValidMask bit clear, or set its EstimatedMask bit and the host discards it;
+section 4.4). A device that cannot meet that, or does not
 implement the message, must say so; the host will not take shots from it.
 
 | Message | Payload |
@@ -295,6 +329,39 @@ Rules:
 Enumerations are wire frozen. Club, Handedness, BallType, ConnectionState and
 ReadyState are serialised as single byte values in section 9. Adding new
 enumerators is allowed; renumbering existing ones is a major version change.
+
+### 5.8 Getting listed under your brand name (BrandId)
+
+The game's launch monitor list has one entry per brand. A device appears there
+under its maker's name once the host knows the brand:
+
+1. Pick a brand id: 1 to 64 characters of A-Z a-z 0-9 . - _ (for example
+   `acme`). Compared case insensitively. It never changes once devices ship.
+2. Send it in Hello: set DeviceCaps bit 5 (HasBrandId) and write BrandId after
+   Firmware.
+3. Register the brand with the host, either way:
+   - Drop-in file (no game release needed). Your installer writes one UTF-8
+     JSON file per brand:
+
+     ```json
+     { "id": "acme", "name": "Acme Golf" }
+     ```
+
+     into `%ProgramData%\Pureplay\LaunchMonitors\` on Windows, or
+     `~/Library/Application Support/Pureplay/LaunchMonitors/` on macOS, under
+     any file name ending `.json`. `name` (1 to 48 characters) is what the
+     player sees in the list and is saved as their choice, so do not rename it
+     later. The game reads the folder at start-up.
+   - Listed by Pureplay. Ask us to add the brand to the game's own list; it
+     ships in the next release and needs no file on the player's PC.
+
+   A built-in entry wins a name clash: a file whose `name` matches a launch
+   monitor the game already lists, or a brand Pureplay lists, is ignored.
+
+While a brand entry is selected, the host accepts only a Hello whose BrandId
+matches it. Any other, or none, gets Error(3, BrandRejected) and the link is
+closed; the player is told to pick the device's own entry. The id is a label,
+not a credential.
 
 ---
 
@@ -377,7 +444,13 @@ Club -
 9 to 16 Hybrid2 to Hybrid9;
 17 to 25 Iron1 to Iron9;
 26 PitchingWedge, 27 GapWedge, 28 SandWedge, 29 LobWedge;
-30 Putter.
+30 Putter;
+255 Unknown (reserved: the host does not know the club).
+
+The host is the only sender of Club (in SetClubInfo). A device that receives a
+value it does not recognise, including 255, must treat the club as unknown and
+use its default capture mode, never refuse the command or drop the link. New
+clubs are appended after 30.
 
 ---
 
@@ -453,3 +526,11 @@ sends before closing the link):
 50 4C 01 00 1F 17 00 02 00 14 53 74 72 69 63 74 20 6D 6F 64 65 20 72 65 71 75
 69 72 65 64 31 B3 14 C5
 ```
+
+## Licence
+
+- Example code and code samples in this repository, including code blocks in the documentation: [MIT](LICENSE).
+- The specification and other documentation: [CC BY 4.0](LICENSE-docs.md).
+
+"Pureplay" and the Pureplay logos are trademarks of Pureplay Golf. These licences do not grant
+permission to use them, or to suggest that a product is endorsed or certified by Pureplay.
